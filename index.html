@@ -284,7 +284,7 @@ table.p-items{width:100%;border-collapse:collapse}
 .q-ph .im.none{display:flex;align-items:center;justify-content:center;color:var(--paper-muted);font-size:10px}
 .q-ph p{margin:7px 0 0;font-size:10.5px;line-height:1.4}
 .q-ph p b{color:var(--paper-accent);margin-right:7px;font-family:var(--f-display)}
-.q-phg{font-family:var(--f-display);font-weight:800;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--band);padding:2px 0 6px;border-bottom:2px solid var(--band-hi);margin-bottom:2px}
+.q-phg{font-family:var(--f-display);font-weight:800;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--band);padding:2px 0 6px;border-bottom:2px solid var(--band-hi);margin-bottom:12px}
 .phi{display:grid;grid-template-columns:110px minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
 .pht{width:110px;height:110px;border-radius:10px;border:1px solid var(--line);background:var(--surface-2) center/cover no-repeat}
 .phf{display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -928,8 +928,7 @@ function qBlocks(d){
     const groups2=[]; phs.forEach(p=>{ const k=String(p.section||'').trim(); const g=groups2[groups2.length-1]; if(g&&g.k===k) g.items.push(p); else groups2.push({k,items:[p]}); });
     const rows=[]; let num=0;
     const tileH=p=>{ num++; return `<div class="q-ph">${p.src?`<div class="im" style="background-image:url('${p.src}')"></div>`:`<div class="im none">Photo syncing</div>`}<p><b>${String(num).padStart(2,'0')}</b>${esc(p.caption||'')}</p></div>`; };
-    groups2.forEach(g=>{ if(g.k) rows.push(`<tr><td><div class="q-phg">${esc(g.k)}</div></td></tr>`);
-      for(let i=0;i<g.items.length;i+=2) rows.push(`<tr><td><div class="q-phrow">${tileH(g.items[i])}${g.items[i+1]?tileH(g.items[i+1]):''}</div></td></tr>`); });
+    groups2.forEach(g=>{ for(let i=0;i<g.items.length;i+=2) rows.push(`<tr><td>${i===0&&g.k?`<div class="q-phg">${esc(g.k)}</div>`:''}<div class="q-phrow">${tileH(g.items[i])}${g.items[i+1]?tileH(g.items[i+1]):''}</div></td></tr>`); });
     const intro=String(d.photoIntro||'').trim()||'Photographs taken at the property for planning. Markings are indicative; final dimensions and scope are confirmed on site.';
     out.push({brk:1,html:`<div>${title('Site photos',esc(intro))}<table class="q-phs" style="margin-top:14px"><tbody></tbody></table></div>`,cont:`<div><div class="q-h3">Site photos (continued)</div><table class="q-phs"><tbody></tbody></table></div>`,rows});
   }
