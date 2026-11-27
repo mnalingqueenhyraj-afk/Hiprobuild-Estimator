@@ -277,6 +277,20 @@ table.p-items{width:100%;border-collapse:collapse}
 .q-sig b{font-family:var(--f-display)}
 .q-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .q-card{border-left:4px solid var(--band-hi);background:var(--paper-soft);padding:10px 12px}
+.q-phs{width:100%;border-collapse:collapse}
+.q-phs td{padding:0 0 16px;border:0;vertical-align:top}
+.q-phrow{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.q-ph .im{height:345px;background-color:var(--paper-soft);background-position:center;background-repeat:no-repeat;background-size:contain;border:1px solid var(--paper-line)}
+.q-ph .im.none{display:flex;align-items:center;justify-content:center;color:var(--paper-muted);font-size:10px}
+.q-ph p{margin:7px 0 0;font-size:10.5px;line-height:1.4}
+.q-ph p b{color:var(--paper-accent);margin-right:7px;font-family:var(--f-display)}
+.q-phg{font-family:var(--f-display);font-weight:800;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--band);padding:2px 0 6px;border-bottom:2px solid var(--band-hi);margin-bottom:2px}
+.phi{display:grid;grid-template-columns:110px minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
+.pht{width:110px;height:110px;border-radius:10px;border:1px solid var(--line);background:var(--surface-2) center/cover no-repeat}
+.phf{display:flex;flex-direction:column;gap:8px;min-width:0}
+.phb{display:flex;flex-direction:column;gap:6px}
+.phn{font-weight:700;color:var(--muted);font-size:12px}
+@media (max-width:640px){ .phi{grid-template-columns:72px minmax(0,1fr)} .pht{width:72px;height:72px} .phb{grid-column:1/-1;flex-direction:row} }
 .q-card.w{grid-column:1/-1}
 .q-card h4{margin:0 0 3px;font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:var(--paper-accent)}
 .q-card p{margin:0;white-space:pre-line}
@@ -487,7 +501,7 @@ const CFG=window.HIPRO_CONFIG||{}; let sb=null, session=null, deferredPrompt=nul
 let pend={docs:{},del:{},settings:0}, synced=false;
 const LS='hipro-estimator-v1';
 function lsRead(){try{return JSON.parse(localStorage.getItem(LS)||'null')}catch(e){return null}}
-function lsWrite(){try{localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs:S.docs,pend,synced}))}catch(e){}}
+function lsWrite(){try{localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs:S.docs,pend,synced}))}catch(e){ try{ const docs=S.docs.map(d=>d.photos&&d.photos.length?Object.assign({},d,{photos:d.photos.map(p=>Object.assign({},p,{src:''}))}):d); localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs,pend,synced})); }catch(e2){} }}
 async function persistDoc(doc){
   doc.updatedAt=new Date().toISOString();
   const i=S.docs.findIndex(d=>d.id===doc.id); if(i<0)S.docs.push(structuredClone(doc)); else S.docs[i]=structuredClone(doc);
@@ -508,6 +522,9 @@ async function sync(){
   try{
     const stamps={...pend.docs}, ids=Object.keys(stamps);
     const rows=ids.map(id=>S.docs.find(d=>d.id===id)).filter(Boolean).map(d=>({id:d.id,body:d,updated_at:d.updatedAt||new Date().toISOString()}));
+    const need=rows.filter(r=>(r.body.photos||[]).some(p=>!p.src));
+    if(need.length){ const {data,error}=await sb.from('documents').select('id,body').in('id',need.map(r=>r.id)); if(error) throw error;
+      const sv=new Map((data||[]).map(x=>[x.id,x.body])); need.forEach(r=>(r.body.photos||[]).forEach(p=>{ if(!p.src){ const q=((sv.get(r.id)||{}).photos||[]).find(x=>x.id===p.id); if(q&&q.src) p.src=q.src; } })); }
     if(rows.length){ const {error}=await sb.from('documents').upsert(rows); if(error) throw error; }
     ids.forEach(id=>{ if(pend.docs[id]===stamps[id]) delete pend.docs[id] });
     const dels=Object.keys(pend.del);
@@ -518,6 +535,9 @@ async function sync(){
     const local=new Map(S.docs.map(d=>[d.id,d]));
     const merged=r1.data.filter(r=>!pend.del[r.id]).map(r=>pend.docs[r.id]&&local.get(r.id)?local.get(r.id):Object.assign({},r.body,{id:r.id}));
     Object.keys(pend.docs).forEach(id=>{ if(!merged.some(d=>d.id===id)&&local.get(id)) merged.push(local.get(id)) });
+    const svb=new Map(r1.data.map(r=>[r.id,r.body]));
+    merged.forEach(d=>(d.photos||[]).forEach(p=>{ if(!p.src){ const q=((svb.get(d.id)||{}).photos||[]).find(x=>x.id===p.id); if(q&&q.src) p.src=q.src; } }));
+    if(S.editing&&S.editing.photos&&S.editing.photos.some(p=>!p.src)){ const m=merged.find(x=>x.id===S.editing.id); if(m) S.editing.photos.forEach(p=>{ if(!p.src){ const q=(m.photos||[]).find(x=>x.id===p.id); if(q&&q.src) p.src=q.src; } }); }
     S.docs=merged;
     if(r2.data&&!pend.settings){ S.settings=Object.assign(structuredClone(DEFAULT_SETTINGS),r2.data.body); if(migrateSettings(S.settings)){ pend.settings=Date.now(); scheduleSync(); } }
     if(!r2.data&&!pend.settings){ pend.settings=Date.now(); scheduleSync(); }
@@ -672,6 +692,7 @@ function vEdit(){
      <div class="f"><label for="letter">Cover letter (leave empty to skip the letter page)</label><textarea id="letter" data-k="letter" style="min-height:150px" placeholder="Tap “Use standard letter” to start from your template">${esc(d.letter||'')}</textarea></div>
      <div class="f"><label for="stages">Payment stages, one per line: Stage | % | When</label><textarea id="stages" data-k="stages">${esc(d.stages!=null?d.stages:(st.doc||{}).paymentStages||'')}</textarea></div>
      <label class="check" style="flex-direction:row"><input type="checkbox" id="showRates" data-k="showRates" ${d.showRates!==false?'checked':''}> Show quantity × rate under each item</label></div>`:''}
+    ${d.type==='quote'?photosCard(d):''}
     <div class="card sec"><h2>Notes for the client</h2>
      <div class="f"><label for="notes">${d.type==='quote'?'Scope summary (shown on the “Project at a glance” page)':'Notes'}</label><textarea id="notes" data-k="notes" placeholder="${d.type==='quote'?'e.g. Remove the wall between kitchen and dining room, install steel to engineer\'s design, make good and finish ready for the new kitchen.':''}">${esc(d.notes)}</textarea></div></div>
     ${saved?`<div class="row" style="justify-content:flex-end"><button class="btn ghost danger sm" data-act="del">${S.armDel===d.id?'Click again to delete for good':'Delete '+t.short.toLowerCase()}</button></div>`:''}
@@ -721,6 +742,60 @@ async function save(quiet){
   await persistDoc(d); const s=document.getElementById('saving'); if(s) s.textContent='Saved';
   if(!quiet){ toast(TYPES[d.type].short+' '+d.number+' saved'); render(); }
 }
+
+/* ---------- site photos ---------- */
+function phListHtml(d){ const P=d.photos||[];
+  if(!P.length) return '<p class="sub" style="margin:0">No photos yet. Tap <b>Add photos</b> to choose them from this device.</p>';
+  return P.map((p,i)=>`<div class="phi" data-p="${i}"><div class="pht" style="${p.src?`background-image:url('${p.src}')`:''}"></div>
+    <div class="phf"><span class="phn">Photo ${String(i+1).padStart(2,'0')}</span>
+     <div class="f"><label>Section (groups photos under a heading)</label><input data-pk="section" list="phsecs" value="${esc(p.section||'')}" placeholder="e.g. Rear access scaffold"></div>
+     <div class="f"><label>Caption</label><textarea data-pk="caption" rows="2" placeholder="What the photo shows">${esc(p.caption||'')}</textarea></div></div>
+    <div class="phb"><button class="btn ghost sm" data-phmv="${i}|-1" ${i?'':'disabled'} aria-label="Move up">↑</button><button class="btn ghost sm" data-phmv="${i}|1" ${i<P.length-1?'':'disabled'} aria-label="Move down">↓</button><button class="btn ghost sm" data-phdel="${i}">Remove</button></div></div>`).join('')
+   +`<datalist id="phsecs">${[...new Set(P.map(p=>String(p.section||'').trim()).filter(Boolean))].map(s=>`<option value="${esc(s)}">`).join('')}</datalist>`;
+}
+function photosCard(d){ const n=(d.photos||[]).length;
+  return `<div class="card sec"><div class="sec-h"><h2>Site photos${n?` (${n})`:''}</h2><div class="row"><label class="btn sm" for="phfile">Add photos</label><input id="phfile" type="file" accept="image/*" multiple hidden><button class="btn sm" data-phact="captions">Paste captions</button></div></div>
+   <p class="sub" style="margin:0">Photos print on their own pages after the price summary, two per row. They are resized automatically so the quote stays quick to sync.</p>
+   <div class="f"><label for="photoIntro">Intro line (optional)</label><input id="photoIntro" data-k="photoIntro" value="${esc(d.photoIntro||'')}" placeholder="Photographs taken at the property for planning. Markings are indicative; final dimensions and scope are confirmed on site."></div>
+   <div id="phlist">${phListHtml(d)}</div></div>`;
+}
+function phRefresh(){ const l=document.getElementById('phlist'); if(l) l.innerHTML=phListHtml(S.editing); const h=l&&l.closest('.card').querySelector('h2'); if(h){ const n=(S.editing.photos||[]).length; h.textContent='Site photos'+(n?` (${n})`:''); } touched(); }
+async function shrinkPhoto(file){
+  const url=URL.createObjectURL(file);
+  try{ const img=new Image(); img.src=url; await img.decode();
+    const s=Math.min(1,1000/Math.max(img.naturalWidth,img.naturalHeight)), c=document.createElement('canvas');
+    c.width=Math.round(img.naturalWidth*s); c.height=Math.round(img.naturalHeight*s);
+    const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(img,0,0,c.width,c.height);
+    return c.toDataURL('image/jpeg',0.64);
+  } finally { URL.revokeObjectURL(url); }
+}
+function capCase(t){ return t.toLowerCase().replace(/^./,c=>c.toUpperCase()).replace(/\b([a-z]\d+[a-z0-9-]*)\b/gi,w=>w.toUpperCase()).replace(/\bappendix ([a-k])\b/gi,(m,x)=>'Appendix '+x.toUpperCase()); }
+function applyCaptions(txt){ const P=S.editing.photos||[], lines=String(txt||'').split('\n').map(l=>l.trim()).filter(Boolean);
+  const numbered=lines.filter(l=>/^\d{1,3}[.)]?\s+\S/.test(l)); let sec=null, k=0, n=0;
+  lines.forEach(l=>{ const m=l.match(/^(\d{1,3})[.)]?\s+(.+)$/);
+    if(m){ const p=P[+m[1]-1]; if(p){ p.caption=m[2]; if(sec!==null) p.section=sec; n++; } return; }
+    const hd=l.split('(')[0].trim(); if(/[A-Z]{3}/.test(hd)&&hd===hd.toUpperCase()){ sec=capCase(hd)+(l.length>hd.length?' '+l.slice(l.indexOf('(')):''); return; }
+    if(!numbered.length&&P[k]){ P[k].caption=l; if(sec!==null) P[k].section=sec; k++; n++; } });
+  return n; }
+document.addEventListener('change',async e=>{ if(e.target.id!=='phfile'||!e.target.files.length||!S.editing) return;
+  const files=[...e.target.files]; e.target.value=''; const d=S.editing; d.photos=d.photos||[];
+  const last=d.photos.length?d.photos[d.photos.length-1].section||'':''; let ok=0;
+  toast('Adding '+files.length+' photo'+(files.length===1?'':'s')+'…');
+  for(const f of files){ try{ d.photos.push({id:uid(),src:await shrinkPhoto(f),caption:'',section:last}); ok++; }catch(x){} }
+  phRefresh(); toast(ok+' photo'+(ok===1?'':'s')+' added'+(ok<files.length?'. '+(files.length-ok)+' could not be read':'')+'. Add captions, then Save.');
+});
+document.addEventListener('input',e=>{ const t=e.target; if(!t.dataset||!t.dataset.pk||!S.editing) return;
+  const i=+t.closest('[data-p]').dataset.p, p=(S.editing.photos||[])[i]; if(!p) return; p[t.dataset.pk]=t.value; touched(); });
+document.addEventListener('click',e=>{ const b=e.target.closest('[data-phmv],[data-phdel],[data-phact]'); if(!b||!S.editing) return; const P=S.editing.photos||[];
+  if(b.dataset.phmv){ const [i,dir]=b.dataset.phmv.split('|').map(Number), j=i+dir; if(j<0||j>=P.length) return; [P[i],P[j]]=[P[j],P[i]]; phRefresh(); return; }
+  if(b.dataset.phdel!==undefined){ P.splice(+b.dataset.phdel,1); phRefresh(); return; }
+  if(b.dataset.phact==='captions'){ if(!P.length){ toast('Add the photos first, then paste their captions.'); return; } modal(`<div class="sec-h"><h2>Paste captions</h2><button class="btn ghost sm" data-close>Close</button></div>
+     <p class="sub" style="margin:0">One caption per line, numbered to match the photos (e.g. <b>01 Street-level approach…</b>). A line in CAPITALS starts a new section heading for the photos below it.</p>
+     <div class="f"><label for="phcap">Captions</label><textarea id="phcap" style="min-height:220px"></textarea></div>
+     <div class="row" style="justify-content:flex-end"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" data-phact="capgo">Apply</button></div>`);
+     setTimeout(()=>{const t=document.getElementById('phcap'); t&&t.focus()},50); return; }
+  if(b.dataset.phact==='capgo'){ const n=applyCaptions(document.getElementById('phcap').value); closeModal(); phRefresh(); toast(n?n+' caption'+(n===1?'':'s')+' applied':'No matching captions found'); return; }
+});
 
 /* ---------- paper ---------- */
 function paperHtml(d){
@@ -847,6 +922,17 @@ function qBlocks(d){
   out.push({brk:1,html:`<div>${title(esc(docWord(d))+' summary',`Price for the full scope in sections 1 to ${groups.length||1}`)}<table class="q-tbl" style="margin-top:14px"><tbody></tbody></table></div>`,rows:srows});
   if(stg.length) out.push({html:`<div><div class="q-h3">Payment stages</div><table class="q-tbl"><tr><th>Stage</th><th class="r">%</th><th class="r">Amount</th><th>When</th></tr>${stg.map(s=>`<tr><td><b>${esc(s.name)}</b></td><td class="r">${esc(s.pct)}%</td><td class="am">${money(c.total*s.pct/100)}</td><td>${esc(s.when)}</td></tr>`).join('')}</table></div>`});
   out.push({html:`<p class="q-note">This ${esc(docWord(d).toLowerCase())} is valid until ${fdate(d.validUntil)}. ${d.reverseCharge?'Customer to account to HMRC for the VAT on this supply (reverse charge, Section 55A VAT Act 1994). ':''}Any change to the scope is priced and agreed with you in writing before the work goes ahead.</p>`});
+  // site photos
+  const phs=(d.photos||[]).filter(p=>p&&(p.src||p.caption));
+  if(phs.length){
+    const groups2=[]; phs.forEach(p=>{ const k=String(p.section||'').trim(); const g=groups2[groups2.length-1]; if(g&&g.k===k) g.items.push(p); else groups2.push({k,items:[p]}); });
+    const rows=[]; let num=0;
+    const tileH=p=>{ num++; return `<div class="q-ph">${p.src?`<div class="im" style="background-image:url('${p.src}')"></div>`:`<div class="im none">Photo syncing</div>`}<p><b>${String(num).padStart(2,'0')}</b>${esc(p.caption||'')}</p></div>`; };
+    groups2.forEach(g=>{ if(g.k) rows.push(`<tr><td><div class="q-phg">${esc(g.k)}</div></td></tr>`);
+      for(let i=0;i<g.items.length;i+=2) rows.push(`<tr><td><div class="q-phrow">${tileH(g.items[i])}${g.items[i+1]?tileH(g.items[i+1]):''}</div></td></tr>`); });
+    const intro=String(d.photoIntro||'').trim()||'Photographs taken at the property for planning. Markings are indicative; final dimensions and scope are confirmed on site.';
+    out.push({brk:1,html:`<div>${title('Site photos',esc(intro))}<table class="q-phs" style="margin-top:14px"><tbody></tbody></table></div>`,cont:`<div><div class="q-h3">Site photos (continued)</div><table class="q-phs"><tbody></tbody></table></div>`,rows});
+  }
   // not included + terms
   const exc=String(st.exclusions||'').split('\n').map(s=>s.trim()).filter(Boolean);
   if(exc.length) out.push({brk:1,html:`<div><div class="q-h3">Not included</div><table class="q-tbl list"><tbody></tbody></table></div>`,cont:`<div><div class="q-h3">Not included (continued)</div><table class="q-tbl list"><tbody></tbody></table></div>`,rows:exc.map(t=>`<tr><td class="no">•</td><td>${esc(t)}</td></tr>`)});
