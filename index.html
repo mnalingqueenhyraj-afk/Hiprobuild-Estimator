@@ -287,6 +287,8 @@ table.p-items{width:100%;border-collapse:collapse}
 .q-phg{font-family:var(--f-display);font-weight:800;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--band);padding:2px 0 6px;border-bottom:2px solid var(--band-hi);margin-bottom:12px}
 .q-apx-ph{width:794px;padding:26px 30px;border:2px dashed #9AA6B3;border-radius:10px;background:#F3F5F7;color:#5C6570;text-align:center;font-size:13px;line-height:1.5}
 .q-apx-ph b{color:#14181D}
+.q-apx-pg{width:794px;height:1123px;background:#fff;overflow:hidden;flex:none}
+.q-apx-pg img{display:block;width:100%;height:100%;object-fit:contain}
 .axi{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
 .axi .axn{font-weight:700}
 .axi .phf{gap:8px}
@@ -833,6 +835,26 @@ let pdfLibP=null;
 function loadPdfLib(){ if(window.PDFLib) return Promise.resolve(window.PDFLib);
   return pdfLibP||(pdfLibP=new Promise((res,rej)=>{ const s=document.createElement('script'); s.src='https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'; s.onload=()=>window.PDFLib?res(window.PDFLib):rej(new Error('pdflib')); s.onerror=()=>{ pdfLibP=null; rej(new Error('pdflib')); }; document.head.appendChild(s); })); }
 const fmtMB=b=>(b/1048576).toFixed(1)+' MB';
+/* preview images of appendix pages: rendered once per file with pdf.js, kept as blob URLs */
+let pdfjsP=null;
+function loadPdfJs(){ if(window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  return pdfjsP||(pdfjsP=new Promise((res,rej)=>{ const s=document.createElement('script'); s.src='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+    s.onload=()=>{ if(!window.pdfjsLib) return rej(new Error('pdfjs')); window.pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'; res(window.pdfjsLib); };
+    s.onerror=()=>{ pdfjsP=null; rej(new Error('pdfjs')); }; document.head.appendChild(s); })); }
+const AXIMG=new Map(), AXBUSY=new Set();
+async function axRender(id){ if(AXIMG.has(id)||AXBUSY.has(id)) return; AXBUSY.add(id);
+  try{ const data=await fileData(id); if(!data) return; const L=await loadPdfJs(); const doc=await L.getDocument({data:dataBytes(data)}).promise; const out=[];
+    for(let i=1;i<=doc.numPages;i++){ const pg=await doc.getPage(i), v1=pg.getViewport({scale:1}), v=pg.getViewport({scale:794/v1.width*1.5});
+      const c=document.createElement('canvas'); c.width=Math.ceil(v.width); c.height=Math.ceil(v.height); const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height);
+      await pg.render({canvasContext:g,viewport:v}).promise; const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.82)); out.push(URL.createObjectURL(b)); }
+    AXIMG.set(id,out); doc.destroy();
+  }catch(e){ AXIMG.set(id,null); }
+  finally{ AXBUSY.delete(id); }
+  if(S.view==='edit'&&S.editing&&(S.editing.appx||[]).some(a=>a.id===id)) drawPreview(); }
+function axPreviewHtml(P,E){ return P.plan.map(x=>{ const imgs=AXIMG.get(x.a.id), t=esc(x.a.title||x.a.name);
+    if(Array.isArray(imgs)) return pageIdx(x.a,imgs.length).map(i=>`<div class="q-apx-pg"><img src="${imgs[i]}" alt="${t}, page ${i+1}"></div>`).join('');
+    if(imgs===undefined) setTimeout(()=>axRender(x.a.id),0);
+    return `<div class="q-apx-ph"><b>${t}</b> (pages ${x.start} to ${x.end})<br>${imgs===null?'Preview not available on this device. The pages are still added when you tap '+esc(PDF_LBL)+'.':'Loading the appendix preview…'}</div>`; }).join(''); }
 function pageIdx(a,count){ const n=count||+a.pages||0, s=String(a.range||'').trim(); if(!s) return [...Array(n).keys()];
   const out=[]; s.split(/[,;]/).forEach(part=>{ const m=part.trim().match(/^(\d+)\s*(?:[-–to]+\s*(\d+))?$/i); if(!m) return; let x=+m[1], y=m[2]?+m[2]:x; if(x>y) [x,y]=[y,x];
     for(let p=Math.max(1,x);p<=Math.min(n,y);p++) out.push(p-1); }); return out.length?out:[...Array(n).keys()]; }
@@ -1087,7 +1109,7 @@ function qContents(d,E,P,N){
   return qSheet(d,body,E+1,N); }
 function quoteDocHtml(d){
   const pages=qPaginate(d,qBlocks(d)), E=pages.length+1, P=appxPlan(d,E), N=E+P.C+P.A;
-  return `<div class="pages">${qCover(d,N)}${pages.map((p,i)=>qSheet(d,p,i+2,N)).join('')}${P.C?qContents(d,E,P,N):''}${P.ax.length?`<div class="q-apx-ph"><b>${P.A} appendix page${P.A===1?'':'s'}</b> (pages ${E+P.C+1} to ${N})<br>${P.plan.map(x=>esc(x.a.title||x.a.name)).join(' · ')}<br>Added after this page when you tap ${esc(PDF_LBL)}.</div>`:''}</div>`;
+  return `<div class="pages">${qCover(d,N)}${pages.map((p,i)=>qSheet(d,p,i+2,N)).join('')}${P.C?qContents(d,E,P,N):''}${P.ax.length?axPreviewHtml(P,E):''}</div>`;
 }
 function drawPreview(){ const sc=document.getElementById('scaler'); if(!sc||!S.editing)return; sc.innerHTML=paperHtml(S.editing); fitPreview(); }
 function fitPreview(){ const pv=document.getElementById('pv'),sc=document.getElementById('scaler'); if(!pv||!sc)return;
