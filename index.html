@@ -285,6 +285,12 @@ table.p-items{width:100%;border-collapse:collapse}
 .q-ph p{margin:7px 0 0;font-size:10.5px;line-height:1.4}
 .q-ph p b{color:var(--paper-accent);margin-right:7px;font-family:var(--f-display)}
 .q-phg{font-family:var(--f-display);font-weight:800;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--band);padding:2px 0 6px;border-bottom:2px solid var(--band-hi);margin-bottom:12px}
+.q-apx-ph{width:794px;padding:26px 30px;border:2px dashed #9AA6B3;border-radius:10px;background:#F3F5F7;color:#5C6570;text-align:center;font-size:13px;line-height:1.5}
+.q-apx-ph b{color:#14181D}
+.axi{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
+.axi .axn{font-weight:700}
+.axi .phf{gap:8px}
+@media (max-width:640px){ .axi{grid-template-columns:minmax(0,1fr)} .axi .phb{flex-direction:row} }
 .phi{display:grid;grid-template-columns:110px minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
 .pht{width:110px;height:110px;border-radius:10px;border:1px solid var(--line);background:var(--surface-2) center/cover no-repeat}
 .phf{display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -501,7 +507,13 @@ const CFG=window.HIPRO_CONFIG||{}; let sb=null, session=null, deferredPrompt=nul
 let pend={docs:{},del:{},settings:0}, synced=false;
 const LS='hipro-estimator-v1';
 function lsRead(){try{return JSON.parse(localStorage.getItem(LS)||'null')}catch(e){return null}}
-function lsWrite(){try{localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs:S.docs,pend,synced}))}catch(e){ try{ const docs=S.docs.map(d=>d.photos&&d.photos.length?Object.assign({},d,{photos:d.photos.map(p=>Object.assign({},p,{src:''}))}):d); localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs,pend,synced})); }catch(e2){} }}
+/* appendix PDFs: file bytes live in IndexedDB + Supabase, never in localStorage */
+const IDB={p:null,
+  open(){ return this.p||(this.p=new Promise((res,rej)=>{ const r=indexedDB.open('hipro-files',1); r.onupgradeneeded=()=>r.result.createObjectStore('f'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); })); },
+  async tx(mode,fn){ try{ const db=await this.open(); return await new Promise(res=>{ const t=db.transaction('f',mode), q=fn(t.objectStore('f')); t.oncomplete=()=>res(q&&q.result); t.onerror=t.onabort=()=>res(undefined); }); }catch(e){ return undefined; } },
+  get(k){ return this.tx('readonly',s=>s.get(k)).then(v=>v||''); }, put(k,v){ return this.tx('readwrite',s=>s.put(v,k)); }, del(k){ return this.tx('readwrite',s=>s.delete(k)); }, clear(){ return this.tx('readwrite',s=>s.clear()); } };
+const liteDocs=docs=>docs.map(d=>d.type==='file'&&d.data?Object.assign({},d,{data:''}):d);
+function lsWrite(){try{localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs:liteDocs(S.docs),pend,synced}))}catch(e){ try{ const docs=liteDocs(S.docs).map(d=>d.photos&&d.photos.length?Object.assign({},d,{photos:d.photos.map(p=>Object.assign({},p,{src:''}))}):d); localStorage.setItem(LS,JSON.stringify({settings:S.settings,docs,pend,synced})); }catch(e2){} }}
 async function persistDoc(doc){
   doc.updatedAt=new Date().toISOString();
   const i=S.docs.findIndex(d=>d.id===doc.id); if(i<0)S.docs.push(structuredClone(doc)); else S.docs[i]=structuredClone(doc);
@@ -521,19 +533,37 @@ async function sync(){
   if(syncing){ scheduleSync(); return } syncing=true; setSync('busy');
   try{
     const stamps={...pend.docs}, ids=Object.keys(stamps);
-    const rows=ids.map(id=>S.docs.find(d=>d.id===id)).filter(Boolean).map(d=>({id:d.id,body:d,updated_at:d.updatedAt||new Date().toISOString()}));
+    const pdocs=ids.map(id=>S.docs.find(d=>d.id===id)).filter(Boolean);
+    ids.forEach(id=>{ if(!S.docs.some(d=>d.id===id)) delete pend.docs[id] });
+    const rows=pdocs.filter(d=>d.type!=='file').map(d=>({id:d.id,body:d,updated_at:d.updatedAt||new Date().toISOString()}));
     const need=rows.filter(r=>(r.body.photos||[]).some(p=>!p.src));
     if(need.length){ const {data,error}=await sb.from('documents').select('id,body').in('id',need.map(r=>r.id)); if(error) throw error;
       const sv=new Map((data||[]).map(x=>[x.id,x.body])); need.forEach(r=>(r.body.photos||[]).forEach(p=>{ if(!p.src){ const q=((sv.get(r.id)||{}).photos||[]).find(x=>x.id===p.id); if(q&&q.src) p.src=q.src; } })); }
     if(rows.length){ const {error}=await sb.from('documents').upsert(rows); if(error) throw error; }
-    ids.forEach(id=>{ if(pend.docs[id]===stamps[id]) delete pend.docs[id] });
+    rows.forEach(r=>{ if(pend.docs[r.id]===stamps[r.id]) delete pend.docs[r.id] });
+    for(const f of pdocs.filter(d=>d.type==='file')){
+      if(!f.data) f.data=await IDB.get(f.id);
+      if(!f.data){ delete pend.docs[f.id]; continue; }
+      const {error}=await sb.from('documents').upsert({id:f.id,body:f,updated_at:f.updatedAt||new Date().toISOString()});
+      if(error){ if(!S._fileWarned){ S._fileWarned=1; toast('Appendix “'+(f.name||'PDF')+'” could not sync yet. It is saved on this device and will retry.'); } continue; }
+      if(pend.docs[f.id]===stamps[f.id]) delete pend.docs[f.id];
+    }
     const dels=Object.keys(pend.del);
     if(dels.length){ const {error}=await sb.from('documents').delete().in('id',dels); if(error) throw error; dels.forEach(id=>delete pend.del[id]); }
     if(pend.settings){ const stamp=pend.settings; const {error}=await sb.from('app_settings').upsert({id:'main',body:S.settings,updated_at:new Date().toISOString()}); if(error) throw error; if(pend.settings===stamp) pend.settings=0; }
-    const [r1,r2]=await Promise.all([sb.from('documents').select('id,body'), sb.from('app_settings').select('body').eq('id','main').maybeSingle()]);
-    if(r1.error) throw r1.error; if(r2.error) throw r2.error;
+    const [r1,rf,r2]=await Promise.all([sb.from('documents').select('id,body').neq('body->>type','file'), sb.from('documents').select('id,updated_at').eq('body->>type','file'), sb.from('app_settings').select('body').eq('id','main').maybeSingle()]);
+    if(r1.error) throw r1.error; if(rf.error) throw rf.error; if(r2.error) throw r2.error;
     const local=new Map(S.docs.map(d=>[d.id,d]));
     const merged=r1.data.filter(r=>!pend.del[r.id]).map(r=>pend.docs[r.id]&&local.get(r.id)?local.get(r.id):Object.assign({},r.body,{id:r.id}));
+    const srvF=rf.data.filter(r=>!pend.del[r.id]), want=[];
+    for(const r of srvF){ const l=local.get(r.id); if(pend.docs[r.id]&&l) continue;
+      const same=l&&Date.parse(l.updatedAt||0)===Date.parse(r.updated_at||0);
+      if(same&&!l.data) l.data=await IDB.get(r.id);
+      if(!same||!l.data) want.push(r.id); }
+    const got=new Map();
+    if(want.length){ const {data,error}=await sb.from('documents').select('id,body').in('id',want); if(error) throw error;
+      (data||[]).forEach(x=>{ got.set(x.id,Object.assign({},x.body,{id:x.id})); if(x.body&&x.body.data) IDB.put(x.id,x.body.data); }); }
+    srvF.forEach(r=>{ const f=pend.docs[r.id]&&local.get(r.id)?local.get(r.id):(got.get(r.id)||local.get(r.id)); if(f) merged.push(f); });
     Object.keys(pend.docs).forEach(id=>{ if(!merged.some(d=>d.id===id)&&local.get(id)) merged.push(local.get(id)) });
     const svb=new Map(r1.data.map(r=>[r.id,r.body]));
     merged.forEach(d=>(d.photos||[]).forEach(p=>{ if(!p.src){ const q=((svb.get(d.id)||{}).photos||[]).find(x=>x.id===p.id); if(q&&q.src) p.src=q.src; } }));
@@ -555,7 +585,7 @@ async function signIn(email,password){
 async function signOut(){
   if(Object.keys(pend.docs).length||Object.keys(pend.del).length||pend.settings){ await sync(); if(Object.keys(pend.docs).length||pend.settings){ toast('Some changes have not synced yet. Connect to the internet, then sign out.'); return } }
   await sb.auth.signOut(); session=null; S.docs=[]; S.settings=structuredClone(DEFAULT_SETTINGS); pend={docs:{},del:{},settings:0}; synced=false;
-  try{localStorage.removeItem(LS)}catch(e){} applyBrand(); S.view='dash'; render();
+  try{localStorage.removeItem(LS)}catch(e){} IDB.clear(); applyBrand(); S.view='dash'; render();
 }
 
 /* ---------- maths ---------- */
@@ -620,7 +650,7 @@ function rowsHtml(list){
   return `<div class="tbl-wrap"><table class="list"><thead><tr><th>No.</th><th>Client &amp; project</th><th>Date</th><th>Status</th><th class="r">Value</th></tr></thead><tbody>${
    list.map(d=>{const[s,c]=statusOf(d);return `<tr data-open="${d.id}"><td><span class="tag">${esc(d.number)}</span>${d.example?' <span class="ex-flag">EXAMPLE</span>':''}</td><td><div class="who">${esc(d.client?.name||'Unnamed client')}</div><div class="sub">${esc(d.title||d.service||TYPES[d.type].label)}</div></td><td class="sub">${fdate(d.date)}</td><td><span class="pill ${c}">${s}</span></td><td class="r num">${money(docValue(d))}</td></tr>`}).join('')}</tbody></table></div>`;
 }
-const sorted=()=>[...S.docs].sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||'').localeCompare(a.createdAt||''));
+const sorted=()=>S.docs.filter(d=>d.type!=='file').sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||'').localeCompare(a.createdAt||''));
 function vDash(){
   const q=S.docs.filter(d=>d.type==='quote'), inv=S.docs.filter(d=>d.type==='invoice'), r=S.docs.filter(d=>d.type==='receipt');
   const open=q.filter(d=>d.status==='sent'&&statusOf(d)[0]!=='Expired'), won=q.filter(d=>d.status==='accepted');
@@ -693,6 +723,7 @@ function vEdit(){
      <div class="f"><label for="stages">Payment stages, one per line: Stage | % | When</label><textarea id="stages" data-k="stages">${esc(d.stages!=null?d.stages:(st.doc||{}).paymentStages||'')}</textarea></div>
      <label class="check" style="flex-direction:row"><input type="checkbox" id="showRates" data-k="showRates" ${d.showRates!==false?'checked':''}> Show quantity × rate under each item</label></div>`:''}
     ${d.type==='quote'?photosCard(d):''}
+    ${d.type==='quote'?appxCard(d):''}
     <div class="card sec"><h2>Notes for the client</h2>
      <div class="f"><label for="notes">${d.type==='quote'?'Scope summary (shown on the “Project at a glance” page)':'Notes'}</label><textarea id="notes" data-k="notes" placeholder="${d.type==='quote'?'e.g. Remove the wall between kitchen and dining room, install steel to engineer\'s design, make good and finish ready for the new kitchen.':''}">${esc(d.notes)}</textarea></div></div>
     ${saved?`<div class="row" style="justify-content:flex-end"><button class="btn ghost danger sm" data-act="del">${S.armDel===d.id?'Click again to delete for good':'Delete '+t.short.toLowerCase()}</button></div>`:''}
@@ -795,6 +826,62 @@ document.addEventListener('click',e=>{ const b=e.target.closest('[data-phmv],[da
      <div class="row" style="justify-content:flex-end"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" data-phact="capgo">Apply</button></div>`);
      setTimeout(()=>{const t=document.getElementById('phcap'); t&&t.focus()},50); return; }
   if(b.dataset.phact==='capgo'){ const n=applyCaptions(document.getElementById('phcap').value); closeModal(); phRefresh(); toast(n?n+' caption'+(n===1?'':'s')+' applied':'No matching captions found'); return; }
+});
+
+/* ---------- appendices (PDFs printed after the estimate) ---------- */
+let pdfLibP=null;
+function loadPdfLib(){ if(window.PDFLib) return Promise.resolve(window.PDFLib);
+  return pdfLibP||(pdfLibP=new Promise((res,rej)=>{ const s=document.createElement('script'); s.src='https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'; s.onload=()=>window.PDFLib?res(window.PDFLib):rej(new Error('pdflib')); s.onerror=()=>{ pdfLibP=null; rej(new Error('pdflib')); }; document.head.appendChild(s); })); }
+const fmtMB=b=>(b/1048576).toFixed(1)+' MB';
+function pageIdx(a,count){ const n=count||+a.pages||0, s=String(a.range||'').trim(); if(!s) return [...Array(n).keys()];
+  const out=[]; s.split(/[,;]/).forEach(part=>{ const m=part.trim().match(/^(\d+)\s*(?:[-–to]+\s*(\d+))?$/i); if(!m) return; let x=+m[1], y=m[2]?+m[2]:x; if(x>y) [x,y]=[y,x];
+    for(let p=Math.max(1,x);p<=Math.min(n,y);p++) out.push(p-1); }); return out.length?out:[...Array(n).keys()]; }
+const appxList=d=>(d&&d.type==='quote'&&Array.isArray(d.appx)?d.appx:[]).filter(a=>a&&a.id&&+a.pages>0);
+const appxUsed=a=>pageIdx(a).length;
+function appxPlan(d,E){ const ax=appxList(d), C=ax.length&&d.appxContents!==false?1:0; let at=E+C+1; const plan=ax.map(a=>{ const idx=pageIdx(a), start=at; at+=idx.length;
+    const parts=String(a.parts||'').split('\n').map(l=>l.split('|').map(x=>x.trim())).filter(p=>p[0]).map(([t,p])=>{ const k=idx.indexOf((parseInt(p,10)||1)-1); return {t,page:start+(k<0?0:k)}; });
+    return {a,start,end:at-1,parts}; });
+  return {ax,C,A:at-(E+C+1),plan}; }
+function axListHtml(d){ const A=d.appx||[];
+  if(!A.length) return '<p class="sub" style="margin:0">No appendices yet. Tap <b>Add PDF</b> to attach drawings, schedules or the appendix pack.</p>';
+  return A.map((a,i)=>`<div class="axi" data-a="${i}"><div class="phf"><span class="axn">${esc(a.name||'PDF')}</span><span class="sub">${a.pages} page${a.pages==1?'':'s'} · ${fmtMB(+a.size||0)} · using ${appxUsed(a)} page${appxUsed(a)==1?'':'s'}</span>
+     <div class="f"><label>Title on the contents page</label><input data-ak="title" value="${esc(a.title||'')}" placeholder="e.g. Appendices A to J"></div>
+     <div class="f"><label>Pages to include (leave empty for all, e.g. 35-42)</label><input data-ak="range" value="${esc(a.range||'')}" placeholder="All (1-${a.pages})"></div>
+     <div class="f"><label>Contents lines (optional), one per line: Title | page number in this PDF</label><textarea data-ak="parts" rows="3" placeholder="Appendix A: Scaffold proposal | 1">${esc(a.parts||'')}</textarea></div></div>
+    <div class="phb"><button class="btn ghost sm" data-axmv="${i}|-1" ${i?'':'disabled'} aria-label="Move up">↑</button><button class="btn ghost sm" data-axmv="${i}|1" ${i<A.length-1?'':'disabled'} aria-label="Move down">↓</button><button class="btn ghost sm" data-axdel="${i}">Remove</button></div></div>`).join(''); }
+function appxCard(d){ const n=(d.appx||[]).length;
+  return `<div class="card sec"><div class="sec-h"><h2>Appendices${n?` (${n})`:''}</h2><div class="row"><label class="btn sm" for="axfile">Add PDF</label><input id="axfile" type="file" accept="application/pdf,.pdf" multiple hidden></div></div>
+   <p class="sub" style="margin:0">PDFs added here are printed after the estimate, in the same PDF, so you never need to merge files. They sync to every device signed in.</p>
+   <label class="check" style="flex-direction:row"><input type="checkbox" id="appxContents" data-k="appxContents" ${d.appxContents!==false?'checked':''}> Add a contents page before the appendices</label>
+   <div id="axlist">${axListHtml(d)}</div></div>`; }
+function axRefresh(){ const l=document.getElementById('axlist'); if(l) l.innerHTML=axListHtml(S.editing); const h=l&&l.closest('.card').querySelector('h2'); if(h){ const n=(S.editing.appx||[]).length; h.textContent='Appendices'+(n?` (${n})`:''); } touched(); }
+const readDataUrl=f=>new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(r.error); r.readAsDataURL(f); });
+function dataBytes(u){ const b=atob(String(u).slice(String(u).indexOf(',')+1)), a=new Uint8Array(b.length); for(let i=0;i<b.length;i++) a[i]=b.charCodeAt(i); return a; }
+async function fileData(id){ const f=S.docs.find(x=>x.id===id); if(f&&f.data) return f.data;
+  let v=await IDB.get(id); if(!v&&sb&&session&&navigator.onLine){ const {data}=await sb.from('documents').select('body').eq('id',id).maybeSingle(); v=data&&data.body&&data.body.data||''; if(v) IDB.put(id,v); }
+  if(v&&f) f.data=v; return v; }
+document.addEventListener('change',async e=>{ if(e.target.id!=='axfile'||!e.target.files.length||!S.editing) return;
+  const files=[...e.target.files]; e.target.value=''; const d=S.editing; d.appx=d.appx||[]; let ok=0, bad=[];
+  toast('Adding '+files.length+' PDF'+(files.length===1?'':'s')+'…');
+  let L; try{ L=await loadPdfLib(); }catch(x){ toast('PDF tools did not load. Check the internet connection and try again.'); return; }
+  for(const f of files){
+    if(f.size>25*1048576){ bad.push(f.name+' is over 25 MB'); continue; }
+    try{ const buf=await f.arrayBuffer(); const src=await L.PDFDocument.load(buf,{ignoreEncryption:true}); const pages=src.getPageCount();
+      const data=await readDataUrl(f), id='file'+uid(), now=new Date().toISOString();
+      const fd={id,type:'file',parentId:d.id,name:f.name,size:f.size,pages,data,createdAt:now};
+      await IDB.put(id,data); await persistDoc(fd);
+      d.appx.push({id,name:f.name,size:f.size,pages,title:f.name.replace(/\.pdf$/i,'').replace(/[_]+/g,' '),range:'',parts:''}); ok++;
+    }catch(x){ bad.push(f.name+' could not be read'); } }
+  axRefresh(); if(ok) await save(true);
+  toast((ok?ok+' PDF'+(ok===1?'':'s')+' added. ':'')+(bad.length?bad.join('. ')+'.':'They print after the estimate.'));
+});
+document.addEventListener('input',e=>{ const t=e.target; if(!t.dataset||!t.dataset.ak||!S.editing) return;
+  const row=t.closest('[data-a]'), i=+row.dataset.a, a=(S.editing.appx||[])[i]; if(!a) return; a[t.dataset.ak]=t.value;
+  if(t.dataset.ak==='range'){ const s=row.querySelector('.sub'); if(s) s.textContent=`${a.pages} page${a.pages==1?'':'s'} · ${fmtMB(+a.size||0)} · using ${appxUsed(a)} page${appxUsed(a)==1?'':'s'}`; }
+  touched(); });
+document.addEventListener('click',async e=>{ const b=e.target.closest('[data-axmv],[data-axdel]'); if(!b||!S.editing) return; const A=S.editing.appx||[];
+  if(b.dataset.axmv){ const [i,dir]=b.dataset.axmv.split('|').map(Number), j=i+dir; if(j<0||j>=A.length) return; [A[i],A[j]]=[A[j],A[i]]; axRefresh(); return; }
+  if(b.dataset.axdel!==undefined){ const [a]=A.splice(+b.dataset.axdel,1); axRefresh(); if(a){ await removeDoc(a.id); IDB.del(a.id); } await save(true); toast('Appendix removed'); }
 });
 
 /* ---------- paper ---------- */
@@ -989,9 +1076,18 @@ function qPaginate(d,blocks){
   return pages;
 }
 const docWord=d=>(d.docTitle||(S.settings.doc||{}).docTitle||'Estimate');
+function qContents(d,E,P,N){
+  const rows=[`<tr><td><b>${esc(docWord(d))}</b><p>Scope of works, prices${(d.photos||[]).length?', site photos':''}, terms and acceptance</p></td><td class="am">1</td></tr>`];
+  P.plan.forEach(x=>{ const t=String(x.a.title||x.a.name||'Appendix').trim();
+    if(x.parts.length){ rows.push(`<tr class="sub"><td>${esc(t)}</td><td class="am">${x.start}</td></tr>`); x.parts.forEach(p=>rows.push(`<tr><td style="padding-left:18px">${esc(p.t)}</td><td class="am">${p.page}</td></tr>`)); }
+    else rows.push(`<tr><td><b>${esc(t)}</b></td><td class="am">${x.start}</td></tr>`); });
+  const body=`<div class="q-title"><h2>Contents</h2><p>${esc(d.number)}${d.title?' | '+esc(d.title):''}</p></div>
+   <table class="q-tbl" style="margin-top:14px"><tr><th>Document</th><th class="r">Page</th></tr>${rows.join('')}</table>
+   <p class="q-note">The appendices follow this page and form part of this ${esc(docWord(d).toLowerCase())}.</p>`;
+  return qSheet(d,body,E+1,N); }
 function quoteDocHtml(d){
-  const pages=qPaginate(d,qBlocks(d)), N=pages.length+1;
-  return `<div class="pages">${qCover(d,N)}${pages.map((p,i)=>qSheet(d,p,i+2,N)).join('')}</div>`;
+  const pages=qPaginate(d,qBlocks(d)), E=pages.length+1, P=appxPlan(d,E), N=E+P.C+P.A;
+  return `<div class="pages">${qCover(d,N)}${pages.map((p,i)=>qSheet(d,p,i+2,N)).join('')}${P.C?qContents(d,E,P,N):''}${P.ax.length?`<div class="q-apx-ph"><b>${P.A} appendix page${P.A===1?'':'s'}</b> (pages ${E+P.C+1} to ${N})<br>${P.plan.map(x=>esc(x.a.title||x.a.name)).join(' · ')}<br>Added after this page when you tap ${esc(PDF_LBL)}.</div>`:''}</div>`;
 }
 function drawPreview(){ const sc=document.getElementById('scaler'); if(!sc||!S.editing)return; sc.innerHTML=paperHtml(S.editing); fitPreview(); }
 function fitPreview(){ const pv=document.getElementById('pv'),sc=document.getElementById('scaler'); if(!pv||!sc)return;
@@ -1007,13 +1103,21 @@ async function makePdf(){
     if(document.fonts&&document.fonts.ready) await document.fonts.ready;
     host.innerHTML=paperHtml(d);
     if(d.type==='quote'){
+      const ax=appxList(d), axData=[];
+      if(ax.length){ btn.textContent='Checking appendices…'; try{ await loadPdfLib(); }catch(x){ throw {code:'pdflib'}; }
+        for(const a of ax){ const v=await fileData(a.id); if(!v) throw {code:'appx',name:a.title||a.name}; axData.push(v); } }
       const pdf=new window.jspdf.jsPDF({unit:'pt',format:'a4'}); const W=595.28,H=841.89, sheets=[...host.querySelectorAll('.q-sheet')];
       for(let i=0;i<sheets.length;i++){ btn.textContent=`Preparing PDF… ${i+1}/${sheets.length}`;
         const cv=await html2canvas(sheets[i],{scale:2,backgroundColor:'#ffffff',logging:false,width:794,height:1123});
         if(i) pdf.addPage(); pdf.addImage(cv.toDataURL('image/jpeg',0.92),'JPEG',0,0,W,H); }
       host.innerHTML='';
-      const name=`${d.number} Estimate ${(d.client.name||'').replace(/[^\w\s-]/g,'')}`.trim()+'.pdf';
-      await saveFile(name,pdf.output('blob'),true); toast('PDF ready');
+      let blob=pdf.output('blob');
+      if(ax.length){ btn.textContent='Adding appendices…'; const L=window.PDFLib, out=await L.PDFDocument.load(pdf.output('arraybuffer'));
+        for(let i=0;i<ax.length;i++){ let src; try{ src=await L.PDFDocument.load(dataBytes(axData[i]),{ignoreEncryption:true}); }catch(x){ throw {code:'appxread',name:ax[i].title||ax[i].name}; }
+          const pg=await out.copyPages(src,pageIdx(ax[i],src.getPageCount())); pg.forEach(p=>out.addPage(p)); }
+        blob=new Blob([await out.save()],{type:'application/pdf'}); }
+      const name=`${d.number} Estimate ${(d.client.name||'').replace(/[^\w\s-]/g,'')}${ax.length?' with Appendices':''}`.replace(/\s+/g,' ').trim()+'.pdf';
+      await saveFile(name,blob,true); toast('PDF ready');
       btn.disabled=false; btn.textContent=PDF_LBL; return;
     }
     const canvas=await html2canvas(host.firstElementChild,{scale:2,backgroundColor:'#ffffff',logging:false});
@@ -1023,7 +1127,11 @@ async function makePdf(){
     host.innerHTML='';
     const name=`${d.number} ${TYPES[d.type].label} ${(d.client.name||'').replace(/[^\w\s-]/g,'')}`.trim()+'.pdf';
     await saveFile(name,pdf.output('blob'),true); toast('PDF ready');
-  }catch(e){ if(!(e&&e.code==='declined')) toast(e&&e.code==='rate_limited'?'A save is already waiting for your OK.':'Could not create the PDF. Try again.'); }
+  }catch(e){ const h=document.getElementById('pdfhost'); if(h) h.innerHTML='';
+    if(e&&e.code==='appx') toast('Appendix “'+e.name+'” has not reached this device yet. Connect to the internet and try again.');
+    else if(e&&e.code==='appxread') toast('Appendix “'+e.name+'” could not be read. Remove it and add the PDF again.');
+    else if(e&&e.code==='pdflib') toast('PDF tools did not load. Check the internet connection and try again.');
+    else if(!(e&&e.code==='declined')) toast(e&&e.code==='rate_limited'?'A save is already waiting for your OK.':'Could not create the PDF. Try again.'); }
   btn.disabled=false; btn.textContent=PDF_LBL;
 }
 function waText(d){
@@ -1277,7 +1385,8 @@ document.addEventListener('click',async e=>{
   if(a==='to-receipt'){ await flushEdit(); modal(receiptModal()); }
   if(a==='make-receipt'){ const inv=S.editing; const r=fromParent(inv,'receipt',{amount:+document.getElementById('ramt').value||0,date:document.getElementById('rdate').value||today(),method:document.getElementById('rmeth').value,ref:document.getElementById('rref').value});
     await persistDoc(r); closeModal(); S.editing=structuredClone(r); render(); toast('Receipt '+r.number+' issued'); }
-  if(a==='del'){ if(S.armDel!==S.editing.id){S.armDel=S.editing.id; render(); return} const id=S.editing.id; S.armDel=null; S.editing=null; await removeDoc(id); S.view='docs'; render(); toast('Deleted'); }
+  if(a==='del'){ if(S.armDel!==S.editing.id){S.armDel=S.editing.id; render(); return} const id=S.editing.id;
+    for(const x of (S.editing.appx||[])){ await removeDoc(x.id); IDB.del(x.id); } S.armDel=null; S.editing=null; await removeDoc(id); S.view='docs'; render(); toast('Deleted'); }
   if(a==='export'){ try{ await saveFile('Hiprobuild backup '+today()+'.json',new Blob([JSON.stringify({app:'hiprobuild-estimator',v:1,settings:S.settings,docs:S.docs},null,1)],{type:'application/json'})); toast('Backup saved'); }catch(e){ if(!(e&&e.code==='declined')) toast('Could not save the backup. Try again.'); } }
   if(a==='signout') signOut();
   if(a==='install'&&deferredPrompt){ deferredPrompt.prompt(); try{await deferredPrompt.userChoice}catch(e){} deferredPrompt=null; render(); }
@@ -1355,6 +1464,7 @@ window.addEventListener('beforeinstallprompt',e=>{ e.preventDefault(); deferredP
       sb.auth.onAuthStateChange((ev,s)=>{ session=s; if(ev==='SIGNED_IN') scheduleSync(); });
     }catch(e){ sb=null }
   }
+  for(const f of S.docs.filter(x=>x.type==='file'&&!x.data)){ const v=await IDB.get(f.id); if(v) f.data=v; }
   S.loaded=true; applyBrand(); render(); sync();
   if(document.fonts&&document.fonts.ready) document.fonts.ready.then(()=>{ if(S.view==='edit') drawPreview(); });
   window.addEventListener('online',scheduleSync); window.addEventListener('offline',()=>setSync('off'));
