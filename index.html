@@ -969,16 +969,18 @@ function qPaginate(d,blocks){
     for(const b of blocks){
       if(b.brk) flush();
       if(!b.rows){ const el=add(b.html); if(over()&&body.children.length>1){ el.remove(); flush(); add(b.html); } continue; }
-      let el=add(b.html), tb=el.querySelector('tbody'), placed=0;
+      let el=add(b.html), tb=el.querySelector('tbody'), placed=0, fresh=true, first=null;
       if(!b.rows.length) continue;
       for(const r of b.rows){
         tb.insertAdjacentHTML('beforeend',r);
         if(over()){
           tb.lastElementChild.remove();
-          if(placed===0){ el.remove(); flush(); el=add(b.html); }
-          else { flush(); el=add(b.cont||b.html); }
+          if(placed===0){ el.remove(); flush(); el=add(b.html); fresh=true; }
+          else if(placed===1&&fresh&&body.children.length>1&&b.rows.length>1){ el.remove(); flush(); el=add(b.html); el.querySelector('tbody').insertAdjacentHTML('beforeend',first); }
+          else { flush(); el=add(b.cont||b.html); fresh=false; }
           tb=el.querySelector('tbody'); tb.insertAdjacentHTML('beforeend',r);
         }
+        if(placed===0) first=r;
         placed++;
       }
     }
