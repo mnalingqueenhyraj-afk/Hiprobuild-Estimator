@@ -961,6 +961,10 @@ function paperHtml(d){
 /* ---------- estimate document (quotes) ---------- */
 function stagesOf(d){ const src=(d&&d.stages!=null&&String(d.stages).trim()!=='')?d.stages:(S.settings.doc||{}).paymentStages||'';
   return String(src).split('\n').map(l=>l.split('|').map(x=>x.trim())).filter(p=>p[0]).map(([name,pct,when])=>({name,pct:parseFloat(pct)||0,when:when||''})); }
+/* stage amounts in whole pence; when stages add up to 100%, the last one takes the remainder so payments equal the total exactly */
+function stageAmts(stg,total){ const T=Math.round((+total||0)*100), pc=stg.map(s=>Math.round(T*s.pct/100));
+  const sum=stg.reduce((a,s)=>a+(+s.pct||0),0); if(stg.length&&Math.abs(sum-100)<0.001) pc[pc.length-1]=T-pc.slice(0,-1).reduce((a,b)=>a+b,0);
+  return pc.map(v=>v/100); }
 function depPct(d){ if(!d||d.type!=='quote') return 0; const s=stagesOf(d); return s.length?s[0].pct:(+d.depositPct||0); }
 function fillLetter(d){ const t=(S.settings.doc||{}).letter||DEFAULT_SETTINGS.doc.letter;
   const name=d.client.name||'[Client name]';
@@ -992,7 +996,7 @@ function qCover(d,N){ const st=S.settings, co=st.company, x=st.doc||{}, {groups}
     ${x.director?`<div class="q-prep">Prepared by <b>${esc(x.director)}</b>${x.role?', '+esc(x.role):''}, ${esc(co.name)}</div>`:''}
    </div>${qFoot(d,1,N)}</div>`; }
 function qBlocks(d){
-  const st=S.settings, co=st.company, x=st.doc||{}, {c,groups}=qGroups(d), stg=stagesOf(d), out=[];
+  const st=S.settings, co=st.company, x=st.doc||{}, {c,groups}=qGroups(d), stg=stagesOf(d), out=[]; const sAmt=stageAmts(stg,c.total);
   const title=(h,p)=>`<div class="q-title"><h2>${h}</h2>${p?`<p>${p}</p>`:''}</div>`;
   const site=d.site||d.client.address||'';
   // cover letter
@@ -1029,7 +1033,7 @@ function qBlocks(d){
   if(st.vatRegistered) srows.push(`<tr><td></td><td>${d.reverseCharge?'VAT: reverse charge':'VAT @ '+esc(st.vatRate)+'%'}</td><td class="am">${money(c.vat)}</td></tr>`);
   srows.push(`<tr class="tot"><td></td><td>TOTAL${c.vatOn?' (including VAT)':''}</td><td class="am">${money(c.total)}</td></tr>`);
   out.push({brk:1,html:`<div>${title(esc(docWord(d))+' summary',`Price for the full scope in sections 1 to ${groups.length||1}`)}<table class="q-tbl" style="margin-top:14px"><tbody></tbody></table></div>`,rows:srows});
-  if(stg.length) out.push({html:`<div><div class="q-h3">Payment stages</div><table class="q-tbl"><tr><th>Stage</th><th class="r">%</th><th class="r">Amount</th><th>When</th></tr>${stg.map(s=>`<tr><td><b>${esc(s.name)}</b></td><td class="r">${esc(s.pct)}%</td><td class="am">${money(c.total*s.pct/100)}</td><td>${esc(s.when)}</td></tr>`).join('')}</table></div>`});
+  if(stg.length) out.push({html:`<div><div class="q-h3">Payment stages</div><table class="q-tbl"><tr><th>Stage</th><th class="r">%</th><th class="r">Amount</th><th>When</th></tr>${stg.map((s,i)=>`<tr><td><b>${esc(s.name)}</b></td><td class="r">${esc(s.pct)}%</td><td class="am">${money(sAmt[i])}</td><td>${esc(s.when)}</td></tr>`).join('')}</table></div>`});
   out.push({html:`<p class="q-note">This ${esc(docWord(d).toLowerCase())} is valid until ${fdate(d.validUntil)}. ${d.reverseCharge?'Customer to account to HMRC for the VAT on this supply (reverse charge, Section 55A VAT Act 1994). ':''}Any change to the scope is priced and agreed with you in writing before the work goes ahead.</p>`});
   // site photos
   const phs=(d.photos||[]).filter(p=>p&&(p.src||p.caption));
@@ -1054,7 +1058,7 @@ function qBlocks(d){
   // acceptance
   out.push({brk:1,html:`<div>${title(esc(docWord(d))+' acceptance')}<table class="q-kv" style="margin-top:14px"><tr><td>Estimate for:</td><td>${esc(d.title||d.service)}${site?', '+esc(site.split('\n')[0]):''}</td></tr><tr><td>To:</td><td>${esc(d.client.name||'')}</td></tr><tr><td>From:</td><td>${esc(co.name)}</td></tr><tr><td>Reference:</td><td>${esc(d.number)}, dated ${fdate(d.date)}</td></tr></table></div>`});
   out.push({html:`<div><div class="q-h3">Contract value</div><table class="q-tbl"><tr><td>Full scope (sections 1 to ${groups.length||1})${st.vatRegistered?', excluding VAT':''}</td><td class="am">${money(c.net)}</td></tr>${st.vatRegistered?`<tr><td>${d.reverseCharge?'VAT: reverse charge':'VAT @ '+esc(st.vatRate)+'%'}</td><td class="am">${money(c.vat)}</td></tr>`:''}<tr class="tot"><td>TOTAL${c.vatOn?' (including VAT)':''}</td><td class="am">${money(c.total)}</td></tr></table></div>`});
-  if(stg.length) out.push({html:`<div><div class="q-h3">Payment</div><table class="q-tbl"><tr><th>Payment stage</th><th class="r">%</th><th class="r">Amount</th><th>When invoiced</th></tr>${stg.map((s,i)=>`<tr><td>${i+1}. ${esc(s.name)}</td><td class="r">${esc(s.pct)}%</td><td class="am">${money(c.total*s.pct/100)}</td><td>${esc(s.when)}</td></tr>`).join('')}</table></div>`});
+  if(stg.length) out.push({html:`<div><div class="q-h3">Payment</div><table class="q-tbl"><tr><th>Payment stage</th><th class="r">%</th><th class="r">Amount</th><th>When invoiced</th></tr>${stg.map((s,i)=>`<tr><td>${i+1}. ${esc(s.name)}</td><td class="r">${esc(s.pct)}%</td><td class="am">${money(sAmt[i])}</td><td>${esc(s.when)}</td></tr>`).join('')}</table></div>`});
   out.push({html:`<div><p class="q-p">I confirm receipt of this ${esc(docWord(d).toLowerCase())}, the identified contract documents and the terms and conditions above before acceptance, and I accept the scope of works and price set out in this document. Any applicable cancellation information has also been supplied. This acknowledgement does not limit my statutory rights. This ${esc(docWord(d).toLowerCase())} is valid until ${fdate(d.validUntil)}.</p><div class="q-signs"><div><b>${esc(x.director||'')}</b>${x.director?'':'&nbsp;'}Contractor signature / date<br>${esc(co.name)}</div><div><b>${esc(d.client.name||'')}</b>${d.client.name?'':'&nbsp;'}Client signature / date</div></div></div>`});
   if(x.cancelForm!==false){
     const line='<span class="q-ln"></span>';
